@@ -1,0 +1,4 @@
+numpy
+openpyxl
+pandas
+torch>=2.2
