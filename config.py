@@ -1,9 +1,9 @@
 from pathlib import Path
 
 WENZHOU_DATASET = "Wenzhou Sodium-ion Battery Degradation Dataset"
-DATASET = "NASA"  # "NASA", "RVD", or WENZHOU_DATASET
-DEVICE = "auto"  # "auto", "cpu", "cuda", or "cuda:0"
-NORM_METHOD = "zscore"  # "zscore" or "min-max"
+DATASET = "NASA"
+DEVICE = "auto"
+NORM_METHOD = "zscore"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 OUTPUT_DIR = Path("results")
 SEED = 42

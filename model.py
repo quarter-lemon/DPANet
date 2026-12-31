@@ -5,30 +5,6 @@ import torch.nn.functional as F
 from torch.nn.modules.utils import _triple
 
 
-class ChebyKANLinear(nn.Module):
-
-    def __init__(self, input_dim, output_dim, degree):
-        super(ChebyKANLinear, self).__init__()
-        self.inputdim = input_dim
-        self.outdim = output_dim
-        self.degree = degree
-        self.cheby_coeffs = nn.Parameter(torch.empty(input_dim, output_dim, degree + 1))
-        nn.init.normal_(self.cheby_coeffs, mean=0.0, std=1 / (input_dim * (degree + 1)))
-        self.register_buffer('arange', torch.arange(0, degree + 1, 1))
-
-    def forward(self, x):
-        (b, c_in) = x.shape
-        x = x.view((b, c_in, 1)).expand(-1, -1, self.degree + 1)
-        x = torch.tanh(x)
-        x = torch.tanh(x)
-        x = torch.acos(x)
-        x = x * self.arange
-        x = x.cos()
-        y = torch.einsum('bid,iod->bo', x, self.cheby_coeffs)
-        y = y.view(-1, self.outdim)
-        return y
-
-
 class ResidualIN1D(nn.Module):
 
     def __init__(self, num_features: int, eps: float=1e-05, init_rho: float=0.15):
@@ -247,24 +223,11 @@ class TDK(nn.Module):
         return z
 
 
-class ChebyKANLayer(nn.Module):
-
-    def __init__(self, in_features, out_features, order):
-        super().__init__()
-        self.fc1 = ChebyKANLinear(in_features, out_features, order)
-
-    def forward(self, x):
-        (B, N, C) = x.shape
-        x = self.fc1(x.reshape(B * N, C))
-        x = x.reshape(B, N, -1).contiguous()
-        return x
-
-
-class Multi_KAN(nn.Module):
+class ScaleMLPConv(nn.Module):
 
     def __init__(self, d_model, seq_len, order, dropout: float=0.0):
         super().__init__()
-        self.channel_mixer = nn.Sequential(ChebyKANLayer(d_model, d_model, order))
+        self.channel_mixer = MLP(d_model, 4 * d_model, dropout=dropout, act='gelu')
         self.conv = BasicConv(d_model, d_model, kernel_size=3, degree=order, groups=d_model, dropout=dropout)
         self.conv_gate = nn.Parameter(torch.tensor(-2.0))
         self.branch_dropout = float(dropout)
@@ -320,8 +283,8 @@ class SpecMixing(nn.Module):
         self.configs = configs
         self.interp_gate = nn.Parameter(torch.tensor(-1.0))
         self.interp_dropout = dropout
-        self.front_block = Multi_KAN(configs.d_model, self.configs.seq_len // self.configs.down_sampling_window ** self.configs.down_sampling_layers, order=configs.begin_order, dropout=dropout)
-        self.front_blocks = torch.nn.ModuleList([Multi_KAN(configs.d_model, self.configs.seq_len // self.configs.down_sampling_window ** (self.configs.down_sampling_layers - i - 1), order=i + configs.begin_order + 1, dropout=dropout) for i in range(configs.down_sampling_layers)])
+        self.front_block = ScaleMLPConv(configs.d_model, self.configs.seq_len // self.configs.down_sampling_window ** self.configs.down_sampling_layers, order=configs.begin_order, dropout=dropout)
+        self.front_blocks = torch.nn.ModuleList([ScaleMLPConv(configs.d_model, self.configs.seq_len // self.configs.down_sampling_window ** (self.configs.down_sampling_layers - i - 1), order=i + configs.begin_order + 1, dropout=dropout) for i in range(configs.down_sampling_layers)])
 
     def forward(self, level_list):
         level_list_reverse = level_list.copy()
@@ -461,8 +424,6 @@ class SDM(nn.Module):
         self.L = int(seq_len)
         self.use_lowrank_mixer = bool(use_lowrank_mixer)
         self.shared = SMB(F_dim=1, seq_len=self.L, down_sampling_window=down_sampling_window, down_sampling_layers=down_sampling_layers, begin_order=begin_order, e_layers=e_layers)
-        self.film_s = nn.Parameter(torch.zeros(1, 1, self.F))
-        self.film_b = nn.Parameter(torch.zeros(1, 1, self.F))
         if self.use_lowrank_mixer:
             self.ln = nn.LayerNorm(self.F)
             self.W1 = nn.Linear(self.F, rank, bias=False)
@@ -478,7 +439,6 @@ class SDM(nn.Module):
         z = x.permute(0, 2, 1).contiguous().view(B * F, L, 1)
         y = self.shared(z)
         y = y.view(B, F, L).permute(0, 2, 1).contiguous()
-        y = y * (1.0 + self.film_s) + self.film_b
         if self.use_lowrank_mixer:
             g = torch.sigmoid(self.mix_logit)
             m = self.W2(self.W1(self.ln(y)))
